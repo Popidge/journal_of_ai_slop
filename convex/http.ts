@@ -3,6 +3,7 @@ import { httpAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { toPublicPipelineFailureReason } from "./paperPublicContract";
+import { renderIndex, renderPart } from "./sitemapAction";
 import { SITEMAP_METADATA_NAME } from "./sitemap";
 
 const router = httpRouter();
@@ -127,7 +128,31 @@ router.route({
 router.route({
   path: "/sitemap.xml",
   method: "GET",
-  handler: httpAction(async (ctx, _req) => {
+  handler: httpAction(async (ctx, req) => {
+    const count = await ctx.runQuery(internal.sitemap.partCount, {});
+    if (count !== null) {
+      const raw = new URL(req.url).searchParams.get("part");
+      if (raw !== null && (!/^(0|[1-9]\d*)$/.test(raw) || Number(raw) >= count)) {
+        return new Response("Sitemap not found", { status: 404 });
+      }
+      const part = Number(raw);
+      const headers = {
+        "Content-Type": "application/xml; charset=utf-8",
+        "Cache-Control": "public, max-age=0, s-maxage=3600, stale-while-revalidate=600",
+      };
+      if (raw === null) return new Response(renderIndex(count), { headers });
+      const cached = await ctx.runQuery(internal.sitemap.cache, { part });
+      const file = cached.fileId && await ctx.storage.get(cached.fileId);
+      if (file) return new Response(file, { headers });
+      const xml = renderPart(part, await ctx.runQuery(internal.sitemap.part, { part }));
+      try {
+        const fileId = await ctx.storage.store(new Blob([xml], { type: "application/xml" }));
+        await ctx.runMutation(internal.sitemap.storePart, { part, revision: cached.revision, fileId });
+      } catch {
+        console.warn("Failed to cache sitemap part", { part });
+      }
+      return new Response(xml, { headers });
+    }
     const metadata = await ctx.runQuery(
       internal.sitemap.getSitemapMetadataByName,
       {
@@ -263,7 +288,7 @@ router.route({
     }
 
     // Validate limit
-    const validatedLimit = Math.min(Math.max(limit, 1), 50);
+    const validatedLimit = Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 50) : 20;
     const requestedStatus = url.searchParams.get("status");
 
     if (
@@ -281,6 +306,28 @@ router.route({
 
     const status: "accepted" | "rejected" =
       requestedStatus === "rejected" ? "rejected" : "accepted";
+
+    if (url.searchParams.get("view") === "summary") {
+      const query = (url.searchParams.get("q") ?? "").trim().slice(0, 180);
+      const isSummaryCursor = cursor?.startsWith("s_");
+      if (!cursor || isSummaryCursor) {
+        const page = await ctx.runQuery(internal.archive.list, {
+          status, limit: validatedLimit, query, cursor: cursor?.slice(2) ?? null,
+        });
+        if (page) {
+          const papers = page.papers.map(row => ({
+            _id: row.paperId, _creationTime: row.created, status: row.status,
+            title: row.title, authors: row.authors, tags: row.tags,
+            submittedAt: row.submittedAt, abstract: row.abstract,
+            totalReviewCost: row.totalReviewCost, totalTokens: row.totalTokens,
+          }));
+          return Response.json({ papers, cursor: page.cursor ? "s_" + page.cursor : null }, {
+            headers: { "Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=300" },
+          });
+        }
+      }
+      if (query) return new Response("Search unavailable", { status: 503 });
+    }
 
     const paginationOpts = {
       numItems: validatedLimit,

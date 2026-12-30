@@ -9,6 +9,7 @@
  */
 
 import type * as actions from "../actions.js";
+import type * as archive from "../archive.js";
 import type * as carbonLedger from "../carbonLedger.js";
 import type * as crons from "../crons.js";
 import type * as editorsComments from "../editorsComments.js";
@@ -46,6 +47,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   actions: typeof actions;
+  archive: typeof archive;
   carbonLedger: typeof carbonLedger;
   crons: typeof crons;
   editorsComments: typeof editorsComments;

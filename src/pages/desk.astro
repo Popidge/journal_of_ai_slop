@@ -4,12 +4,12 @@ import BaseLayout from "@/layouts/BaseLayout.astro";
 import {
   fetchEnvironmentalImpact,
   fetchPapersPage,
-  type PublicPaper,
+  type PaperSummary,
 } from "@/lib/papersApi";
 
 export const prerender = false;
 
-let initialPapers: PublicPaper[] = [];
+let initialPapers: PaperSummary[] = [];
 let energyPerTokenWh = 0;
 let co2PerWh = 0;
 

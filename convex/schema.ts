@@ -53,7 +53,50 @@ const pipelineStage = v.union(
   v.literal("finalize"),
 );
 
+export const summaryFields = {
+  paperId: v.id("papers"),
+  created: v.number(),
+  status: v.union(v.literal("accepted"), v.literal("rejected")),
+  title: v.string(),
+  authors: v.string(),
+  tags: v.array(v.string()),
+  submittedAt: v.number(),
+  abstract: v.string(),
+  totalTokens: v.optional(v.number()),
+  totalReviewCost: v.optional(v.number()),
+  reviewCount: v.number(),
+  sitemapPosition: v.optional(v.number()),
+  slopIdentifier: v.optional(v.object({
+    slopId: v.string(),
+    link: v.string(),
+    fromLocalJournal: v.boolean(),
+  })),
+};
+
 export default defineSchema({
+  paperSummaries: defineTable(summaryFields)
+    .index("by_paperId", ["paperId"])
+    .index("by_status_created", ["status", "created"])
+    .index("by_sitemapPosition", ["sitemapPosition"]),
+  // Keep searchable text off the hot browse and sitemap paths.
+  paperSearch: defineTable({
+    summaryId: v.id("paperSummaries"),
+    status: summaryFields.status,
+    text: v.string(),
+  })
+    .index("by_summaryId", ["summaryId"])
+    .searchIndex("search_text", { searchField: "text", filterFields: ["status"] }),
+  sitemapParts: defineTable({
+    part: v.number(),
+    revision: v.number(),
+    fileId: v.optional(v.id("_storage")),
+  }).index("by_part", ["part"]),
+  archiveBackfill: defineTable({
+    cursor: v.union(v.string(), v.null()),
+    scanned: v.number(),
+    ready: v.boolean(),
+  }),
+
   // Papers table for The Journal of AI Slop™
   papers: defineTable({
     title: v.string(),

@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
-import type { PublicPaper } from "@/lib/papersApi";
+import type { PaperSummary } from "@/lib/papersApi";
 
 type PapersResponse = {
-  papers: PublicPaper[];
+  papers: PaperSummary[];
   cursor: string | null;
 };
 
 const RECENT_PAPERS_LIMIT = 3;
 const REFRESH_INTERVAL_MS = 60000;
 
-const loadRecentPapers = async (): Promise<PublicPaper[]> => {
+const loadRecentPapers = async (): Promise<PaperSummary[]> => {
   const url = new URL("/api/papers", window.location.origin);
+  url.searchParams.set("view", "summary");
   url.searchParams.set("status", "accepted");
   url.searchParams.set("limit", `${RECENT_PAPERS_LIMIT}`);
 
@@ -29,12 +30,13 @@ const loadRecentPapers = async (): Promise<PublicPaper[]> => {
 };
 
 export default function RecentPublishedPapersIsland() {
-  const [papers, setPapers] = useState<PublicPaper[]>([]);
+  const [papers, setPapers] = useState<PaperSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let isActive = true;
+    let loaded = false;
 
     const refreshPapers = async () => {
       try {
@@ -43,6 +45,7 @@ export default function RecentPublishedPapersIsland() {
           return;
         }
 
+        loaded = true;
         setPapers(nextPapers);
         setError(null);
       } catch (err) {
@@ -50,7 +53,7 @@ export default function RecentPublishedPapersIsland() {
           return;
         }
 
-        if (papers.length === 0) {
+        if (!loaded) {
           setError(
             err instanceof Error
               ? err.message
@@ -66,14 +69,14 @@ export default function RecentPublishedPapersIsland() {
 
     void refreshPapers();
     const intervalId = window.setInterval(() => {
-      void refreshPapers();
+      if (!document.hidden) void refreshPapers();
     }, REFRESH_INTERVAL_MS);
 
     return () => {
       isActive = false;
       window.clearInterval(intervalId);
     };
-  }, [papers.length]);
+  }, []);
 
   if (isLoading) {
     return (

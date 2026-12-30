@@ -67,8 +67,13 @@ export type PublicPaper = {
   editorComment?: EditorComment | null;
 };
 
+export type PaperSummary = Pick<PublicPaper,
+  "_id" | "_creationTime" | "title" | "authors" | "tags" | "submittedAt" |
+  "status" | "totalTokens" | "totalReviewCost"
+> & { abstract: string };
+
 type PapersPageResponse = {
-  papers: PublicPaper[];
+  papers: PaperSummary[];
   cursor: string | null;
 };
 
@@ -77,7 +82,7 @@ type PublicPaperPayload = Omit<PublicPaper, "pipelineFailureReason"> & {
 };
 
 type PapersPagePayload = {
-  papers: PublicPaperPayload[];
+  papers: (PaperSummary | PublicPaperPayload)[];
   cursor: string | null;
 };
 
@@ -225,60 +230,14 @@ export const fetchPapersPage = async (params: {
   const validatedLimit = Math.min(Math.max(limit, 1), 50);
   const normalizedQuery = (params.query ?? "").trim().toLowerCase();
 
-  if (normalizedQuery.length > 0) {
-    const pageOffset = Math.max(
-      0,
-      Number.parseInt(params.cursor ?? "0", 10) || 0,
-    );
-    const scanPageSize = 50;
-    const maxScannedPapers = 2000;
-    const aggregated: PublicPaper[] = [];
-
-    let upstreamCursor: string | null = null;
-    while (aggregated.length < maxScannedPapers) {
-      const nextBatch = await fetchPapersPage({
-        origin: params.origin,
-        status,
-        cursor: upstreamCursor,
-        limit: scanPageSize,
-      });
-      if (nextBatch.papers.length === 0) {
-        break;
-      }
-      aggregated.push(...nextBatch.papers);
-      upstreamCursor = nextBatch.cursor;
-      if (!upstreamCursor) {
-        break;
-      }
-    }
-
-    const filtered = aggregated.filter((paper) => {
-      const haystack = [
-        paper.title,
-        paper.authors,
-        paper.tags.join(" "),
-        paper.content,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(normalizedQuery);
-    });
-
-    const sliced = filtered.slice(pageOffset, pageOffset + validatedLimit);
-    const nextOffset = pageOffset + validatedLimit;
-
-    return {
-      papers: sliced,
-      cursor: nextOffset < filtered.length ? `${nextOffset}` : null,
-    };
-  }
-
   const origins = buildApiOrigins(params.origin);
   const errors: string[] = [];
 
   for (const origin of origins) {
     const url = new URL("/api/papers", origin);
+    url.searchParams.set("view", "summary");
     url.searchParams.set("status", status);
+    if (normalizedQuery) url.searchParams.set("q", normalizedQuery);
     url.searchParams.set("limit", `${validatedLimit}`);
 
     if (params.cursor && params.cursor.length > 0) {
@@ -288,7 +247,12 @@ export const fetchPapersPage = async (params: {
     try {
       const response = await fetchJson<PapersPagePayload>(url);
       return {
-        papers: response.papers.map(normalizePublicPaper),
+        papers: response.papers.map((paper) => "abstract" in paper ? paper : {
+          ...normalizePublicPaper(paper),
+          abstract: paper.renderMetadata?.abstract ?? paper.content.slice(0, 420),
+          totalTokens: paper.totalTokens ?? paper.reviewVotes?.reduce(
+            (sum, vote) => sum + (vote.totalTokens ?? 0), 0),
+        }),
         cursor: response.cursor,
       };
     } catch (error) {
