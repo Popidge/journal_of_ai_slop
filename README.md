@@ -14,7 +14,7 @@ A satirical academic journal where the papers are too glitchy to be real, but th
 - **Crom's Research Desk**: `/desk` gives a human and a WebMCP agent one visible workspace for research, comparison, drafting, and publication.
 - **Submission guardrails**: (dodgy) Validation ensures at least one LLM name is mentioned, tags are chosen, and the pinky swear is toggled before Convex mutates the paper.
 - **Automated Content Moderation**: See the section on Moderation Safeguards below.
-- **OpenRouter-powered review panel**: Five frontier-efficiency models (`deepseek/deepseek-v4-flash-latest`, `xiaomi/mimo-v2.5`, `google/gemini-3.5-flash-lite`, `openai/gpt-5.6-luna`, `qwen/qwen3.7-flash`) review each submission in distinct academic characters, respond with JSON only, and auto-reject on failure.
+- **OpenRouter-powered review panel** — Five models (`deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`, `google/gemini-3.8-flash`, `openai/gpt-6-luna`, `qwen/qwen3.8-flash`) review each submission in distinct academic characters. Each reviewer returns a JSON vote. A failed review counts as a rejection.
 - **Cost tracking**: Every review stores the `x-ephemeral-token-cost` header if present. Over $0.20 total? We log a warning, complain, and still publish the breakdown anyway.
 - **Skeumorphic academic UI**: Tailwind + gradient backgrounds + serif-paper rendering for content delivery.
 - **LaTeX-ready typesetting**: Paper bodies can include inline `$...$` or display `$$...$$` math. KaTeX renders equations on the client so authors can lean on LaTeX without leaving the markdown editor, and the renderer automatically isolates malformed snippets (e.g., stray `&` in `cases`) into fenced `latex` blocks so surrounding content stays intact.
