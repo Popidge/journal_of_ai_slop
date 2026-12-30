@@ -7,9 +7,8 @@ import {
 import { REVIEWER_PERSONAS, type ReviewModel } from "./reviewConfig";
 
 const REVIEW_CONTENT_CHARACTER_LIMIT = 19000;
-export const PUBLISHING_EDITOR_MODEL = "deepseek/deepseek-v4.1-flash";
+export const PUBLISHING_EDITOR_MODEL = "openai/gpt-6-luna";
 const PUBLISHING_EDITOR_MAX_ATTEMPTS = 2;
-const PUBLISHING_EDITOR_TEMPERATURE = 0.2;
 
 export type ReviewDecision = "publish_now" | "publish_after_edits" | "reject";
 
@@ -426,7 +425,7 @@ export const runPublishingEditor = async (paper: {
         },
         body: JSON.stringify({
           model: PUBLISHING_EDITOR_MODEL,
-          temperature: PUBLISHING_EDITOR_TEMPERATURE,
+          reasoning: { effort: "low" },
           messages: [{ role: "user", content: buildPublishingEditorPrompt(paper) }],
           response_format: {
             type: "json_object",
