@@ -577,9 +577,6 @@ export const runFinalize = internalAction({
           });
         }
 
-        // Sitemap (always regenerate)
-        await ctx.runAction(internal.sitemapAction.regenerateSitemap, {});
-
         // Highlighted paper record (idempotent)
         await ctx.runMutation(internal.slopbotTweets.ensureHighlightedPaperRecord, {
           paperId: args.paperId,

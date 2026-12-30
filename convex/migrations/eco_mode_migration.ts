@@ -1,3 +1,4 @@
+import { syncPaper } from "../archive";
 import { internalMutation } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { v } from "convex/values";
@@ -16,6 +17,7 @@ export const ecoModeMigration = internalMutation({
       const reviewVotes = paper.reviewVotes ?? [];
       const totalTokens = reviewVotes.reduce((sum, vote) => sum + (vote?.totalTokens ?? 0), 0);
       await ctx.db.patch("papers", paper._id, { totalTokens });
+      await syncPaper(ctx, paper._id);
       migratedCount += 1;
     }
 

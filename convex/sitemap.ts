@@ -1,86 +1,71 @@
-import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
+import { internalMutation, internalQuery } from "./_generated/server";
+import { cachedPart, lastSummary, PART_SIZE, progress } from "./archive";
+import { summaryFields } from "./schema";
 
-export const SITEMAP_METADATA_NAME = "latest";
-
-export const listAcceptedPapersForSitemap = internalQuery({
-  args: {},
-  returns: v.array(
-    v.object({
-      paperId: v.id("papers"),
-      lastmod: v.number(),
-      title: v.string(),
-      authors: v.string(),
-      tags: v.array(v.string()),
-      submittedAt: v.number(),
-      content: v.string(),
-      renderContent: v.optional(v.string()),
-      renderMetadata: v.optional(
-        v.object({
-          abstract: v.optional(v.string()),
-          sections: v.array(
-            v.object({
-              title: v.string(),
-              anchor: v.string(),
-              level: v.number(),
-              source: v.union(v.literal("explicit"), v.literal("inferred")),
-            }),
-          ),
-        }),
-      ),
-      totalTokens: v.optional(v.number()),
-      reviewCount: v.number(),
-      slopIdentifier: v.optional(
-        v.object({
-          slopId: v.string(),
-          link: v.string(),
-          fromLocalJournal: v.boolean(),
-        }),
-      ),
-    }),
-  ),
-  handler: async (ctx) => {
-    const rows = await ctx.db
-      .query("papers")
-      .withIndex("by_status", (q) => q.eq("status", "accepted"))
-      .order("desc")
-      .collect();
-
-    const enrichedRows = [];
-    for (const row of rows) {
-      const identifier = await ctx.db
-        .query("slopIdentifiers")
-        .withIndex("by_paperId", (q) => q.eq("paperId", row._id))
-        .unique();
-
-      const slopIdentifier = identifier
-        ? {
-            slopId: identifier.slopId,
-            link: identifier.link,
-            fromLocalJournal: identifier.fromLocalJournal,
-          }
-        : undefined;
-
-      enrichedRows.push({
-        paperId: row._id,
-        lastmod: typeof row.submittedAt === "number" ? row.submittedAt : row._creationTime,
-        title: row.title,
-        authors: row.authors,
-        tags: row.tags,
-        submittedAt: row.submittedAt,
-        content: row.renderContent ?? row.content,
-        renderContent: row.renderContent,
-        renderMetadata: row.renderMetadata,
-        totalTokens: row.totalTokens,
-        reviewCount: row.reviewVotes?.length ?? 0,
-        slopIdentifier,
-      });
-    }
-
-    return enrichedRows;
+export const cache = internalQuery({
+  args: { part: v.number() },
+  returns: v.object({
+    revision: v.number(),
+    fileId: v.union(v.null(), v.id("_storage")),
+  }),
+  handler: async (ctx, { part }) => {
+    const row = await cachedPart(ctx, part);
+    return { revision: row?.revision ?? 0, fileId: row?.fileId ?? null };
   },
 });
 
+// A concurrent publication or crawl may win while XML is being rendered.
+export const storePart = internalMutation({
+  args: { part: v.number(), revision: v.number(), fileId: v.id("_storage") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const row = await cachedPart(ctx, args.part);
+    if ((row?.revision ?? 0) !== args.revision || row?.fileId) {
+      await ctx.storage.delete(args.fileId);
+    } else if (row) {
+      await ctx.db.patch("sitemapParts", row._id, { fileId: args.fileId });
+    } else {
+      await ctx.db.insert("sitemapParts", args);
+    }
+    return null;
+  },
+});
+
+export const partCount = internalQuery({
+  args: {},
+  returns: v.union(v.number(), v.null()),
+  handler: async (ctx) => {
+    if (!(await progress(ctx))?.ready) return null;
+    const last = (await lastSummary(ctx))?.sitemapPosition ?? 0;
+    return Math.floor(last / PART_SIZE) + 1;
+  },
+});
+
+export const part = internalQuery({
+  args: { part: v.number() },
+  returns: v.array(
+    v.object({
+      ...summaryFields,
+      _id: v.id("paperSummaries"),
+      _creationTime: v.number(),
+    }),
+  ),
+  handler: async (ctx, { part }) => {
+    const start = part * PART_SIZE;
+    return ctx.db
+      .query("paperSummaries")
+      .withIndex("by_sitemapPosition", (q) =>
+        q
+          .gte("sitemapPosition", start)
+          .lt("sitemapPosition", start + PART_SIZE),
+      )
+      .take(PART_SIZE);
+  },
+});
+
+// Serve the existing file while the first backfill is running.
+export const SITEMAP_METADATA_NAME = "latest";
 export const getSitemapMetadataByName = internalQuery({
   args: {
     name: v.string(),
@@ -116,39 +101,5 @@ export const getSitemapMetadataByName = internalQuery({
       entryCount: doc.entryCount,
       contentLength: doc.contentLength,
     };
-  },
-});
-
-export const upsertSitemapMetadata = internalMutation({
-  args: {
-    name: v.string(),
-    fileId: v.id("_storage"),
-    generatedAt: v.number(),
-    hash: v.string(),
-    entryCount: v.number(),
-    contentLength: v.number(),
-  },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const docs = await ctx.db
-      .query("sitemaps")
-      .withIndex("by_name", (q) => q.eq("name", args.name))
-      .order("desc")
-      .take(1);
-
-    if (docs.length === 0) {
-      await ctx.db.insert("sitemaps", args);
-    } else {
-      await ctx.db.replace("sitemaps", docs[0]._id, {
-        name: args.name,
-        fileId: args.fileId,
-        generatedAt: args.generatedAt,
-        hash: args.hash,
-        entryCount: args.entryCount,
-        contentLength: args.contentLength,
-      });
-    }
-
-    return null;
   },
 });

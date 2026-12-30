@@ -1,3 +1,4 @@
+import { syncPaper } from "./archive";
 import { query, mutation, internalMutation, internalQuery } from "./_generated/server";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
@@ -217,7 +218,7 @@ export const listPublicPapersPage = query({
       .map(toPublicPaper);
     return {
       papers,
-      cursor: page.continueCursor ?? null,
+      cursor: page.isDone ? null : page.continueCursor,
     };
   },
 });
@@ -304,6 +305,7 @@ export const updatePaperStatus = internalMutation({
     }
 
     await ctx.db.patch("papers", args.paperId, patch);
+    if (existing && (args.status === "accepted" || args.status === "rejected" || existing.status === "accepted" || existing.status === "rejected")) await syncPaper(ctx, args.paperId);
     return null;
   },
 });
@@ -329,6 +331,7 @@ export const redactPaperContent = internalMutation({
       totalTokens: 0,
       moderation: args.moderation,
     });
+    await syncPaper(ctx, args.paperId);
     return null;
   },
 });

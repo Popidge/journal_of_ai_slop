@@ -269,7 +269,7 @@ export default function SubmitPaperIsland() {
           )}
 
           <form
-            onSubmit={(e) => void handleSubmit(e)}
+            onSubmit={(e: React.FormEvent<HTMLFormElement>) => void handleSubmit(e)}
             className="space-y-8"
             toolname="prepare_slop_submission"
             tooldescription="Populate a visible Journal paper submission draft for human review. This tool never accepts terms or submits the paper."
@@ -395,7 +395,7 @@ export default function SubmitPaperIsland() {
                   type="email"
                   id="notificationEmail"
                   value={formData.notificationEmail}
-                  onChange={(event) =>
+                  onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
                     setFormData((previous) => ({
                       ...previous,
                       notificationEmail: event.target.value,

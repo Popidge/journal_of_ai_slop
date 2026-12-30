@@ -1,3 +1,4 @@
+import { invalidatePart, summaryByPaper } from "./archive";
 import { query, internalMutation, internalQuery } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
@@ -131,6 +132,15 @@ export const upsertSlopId = internalMutation({
       fromLocalJournal: args.fromLocalJournal,
     });
 
+    if (paperId) {
+      const summary = await summaryByPaper(ctx, paperId);
+      if (summary?.status === "accepted") {
+        await invalidatePart(ctx, summary.sitemapPosition);
+        await ctx.db.patch("paperSummaries", summary._id, {
+          slopIdentifier: { slopId: normalizedSlopId, link: args.link, fromLocalJournal: args.fromLocalJournal },
+        });
+      }
+    }
     return null;
   },
 });

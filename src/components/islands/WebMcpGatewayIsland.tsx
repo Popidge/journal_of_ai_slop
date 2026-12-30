@@ -7,7 +7,7 @@ import {
 
 export default function WebMcpGatewayIsland() {
   useEffect(() => {
-    let unregister = () => undefined;
+    let unregister: () => void = () => undefined;
 
     const tools: WebMcpTool[] = [
       {

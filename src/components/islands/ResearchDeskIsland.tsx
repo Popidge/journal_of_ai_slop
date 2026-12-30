@@ -9,6 +9,7 @@ import {
   fetchPaperById,
   fetchPapersPage,
   type PublicPaper,
+  type PaperSummary,
   type PublicPaperStatus,
 } from "@/lib/papersApi";
 import {
@@ -74,7 +75,7 @@ const publicationReceiptToToolResult = (receipt: PublicationReceipt) => ({
 });
 
 type Props = {
-  initialPapers: PublicPaper[];
+  initialPapers: PaperSummary[];
   energyPerTokenWh: number;
   co2PerWh: number;
 };
@@ -100,7 +101,8 @@ const normalizeStringArray = (
         .slice(0, maxItems)
     : [];
 
-const getPaperAbstract = (paper: PublicPaper): string => {
+const getPaperAbstract = (paper: PublicPaper | PaperSummary): string => {
+  if ("abstract" in paper) return paper.abstract;
   const abstract = paper.renderMetadata?.abstract?.trim();
   if (abstract) {
     return abstract;
@@ -113,9 +115,9 @@ const getPaperAbstract = (paper: PublicPaper): string => {
     .slice(0, 420);
 };
 
-const getPaperTokens = (paper: PublicPaper): number =>
+const getPaperTokens = (paper: PublicPaper | PaperSummary): number =>
   paper.totalTokens ??
-  paper.reviewVotes?.reduce(
+  ("reviewVotes" in paper ? paper.reviewVotes : undefined)?.reduce(
     (sum, review) => sum + (review.totalTokens ?? 0),
     0,
   ) ??
@@ -132,7 +134,7 @@ const getVoteCounts = (paper: PublicPaper) => {
   };
 };
 
-const paperToSearchResult = (paper: PublicPaper) => ({
+const paperToSearchResult = (paper: PublicPaper | PaperSummary) => ({
   paperId: paper._id,
   title: paper.title,
   authors: paper.authors,
@@ -185,7 +187,6 @@ export default function ResearchDeskIsland({
   });
 
   const selectedRef = useRef(selectedPapers);
-  const resultsRef = useRef(results);
   const draftRef = useRef(draft);
   const publishingRef = useRef<Promise<PublicationReceipt> | null>(null);
   const publishedReceiptRef = useRef<PublicationReceipt | null>(null);
@@ -193,10 +194,6 @@ export default function ResearchDeskIsland({
   useEffect(() => {
     selectedRef.current = selectedPapers;
   }, [selectedPapers]);
-
-  useEffect(() => {
-    resultsRef.current = results;
-  }, [results]);
 
   useEffect(() => {
     draftRef.current = draft;
@@ -277,11 +274,11 @@ export default function ResearchDeskIsland({
               origin: window.location.origin,
               status: paperStatus,
               query: normalizedQuery,
-              limit: 50,
+              limit: normalizedTags.length ? 50 : limit,
             }),
           ),
         );
-        const unique = new Map<string, PublicPaper>();
+        const unique = new Map<string, PaperSummary>();
         for (const page of pages) {
           for (const paper of page.papers) {
             if (
@@ -325,7 +322,7 @@ export default function ResearchDeskIsland({
       throw new Error("A paperId is required.");
     }
 
-    const localPaper = [...selectedRef.current, ...resultsRef.current].find(
+    const localPaper = selectedRef.current.find(
       (paper) => paper._id === paperId,
     );
     const paper =
@@ -362,7 +359,7 @@ export default function ResearchDeskIsland({
         if (nextById.size >= MAX_DESK_PAPERS) {
           break;
         }
-        const localPaper = resultsRef.current.find(
+        const localPaper = selectedRef.current.find(
           (paper) => paper._id === paperId,
         );
         const paper =
@@ -599,7 +596,7 @@ export default function ResearchDeskIsland({
   );
 
   useEffect(() => {
-    let unregister = () => undefined;
+    let unregister: () => void = () => undefined;
     const tools: WebMcpTool[] = [
       {
         name: "search_slop_archive",
@@ -801,16 +798,25 @@ export default function ResearchDeskIsland({
     [selectedPapers],
   );
 
-  const togglePaper = (paper: PublicPaper) => {
+  const togglePaper = async (paper: PublicPaper | PaperSummary) => {
     const isSelected = selectedPapers.some(
       (selectedPaper) => selectedPaper._id === paper._id,
     );
-    const nextPapers = isSelected
-      ? selectedPapers.filter(
-          (selectedPaper) => selectedPaper._id !== paper._id,
-        )
-      : [...selectedPapers, paper].slice(0, MAX_DESK_PAPERS);
-    setSelectedPapers(nextPapers);
+    if (isSelected) {
+      setSelectedPapers(current => current.filter(item => item._id !== paper._id));
+    } else {
+      try {
+        const full = "content" in paper ? paper : await fetchPaperById({
+          origin: window.location.origin, id: paper._id,
+        });
+        if (!full) throw new Error("Unavailable paper");
+        setSelectedPapers(current => current.some(item => item._id === full._id)
+          ? current : [...current, full].slice(0, MAX_DESK_PAPERS));
+      } catch {
+        setActivity({ label: "Unable to pin", detail: "Could not load this paper. Please try again." });
+        return;
+      }
+    }
     setActivity({
       label: isSelected ? "Paper unpinned" : "Paper pinned",
       detail: `“${paper.title}” ${isSelected ? "left" : "joined"} the visible desk.`,
@@ -937,7 +943,7 @@ export default function ResearchDeskIsland({
               </div>
               <form
                 className="mt-5 grid gap-3 md:grid-cols-[minmax(0,1fr)_150px_170px_auto]"
-                onSubmit={(event) => {
+                onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                   event.preventDefault();
                   runManualSearch();
                 }}
@@ -945,7 +951,7 @@ export default function ResearchDeskIsland({
                 <input
                   type="search"
                   value={query}
-                  onChange={(event) => setQuery(event.target.value)}
+                  onChange={(event: React.ChangeEvent<HTMLInputElement>) => setQuery(event.target.value)}
                   placeholder="model collapse, citation salad…"
                   className="rounded-full border border-[color:var(--coffee-light)] bg-[color:var(--paper)] px-4 py-2.5 text-sm focus:border-[color:var(--accent-blue)] focus:outline-none"
                 />
@@ -1022,7 +1028,7 @@ export default function ResearchDeskIsland({
                       </a>
                       <button
                         type="button"
-                        onClick={() => togglePaper(paper)}
+                        onClick={() => void togglePaper(paper)}
                         disabled={
                           !isSelected &&
                           selectedPapers.length >= MAX_DESK_PAPERS
@@ -1082,7 +1088,7 @@ export default function ResearchDeskIsland({
                       </div>
                       <button
                         type="button"
-                        onClick={() => togglePaper(paper)}
+                        onClick={() => void togglePaper(paper)}
                         aria-label={`Remove ${paper.title} from desk`}
                         className="h-7 w-7 rounded-full border border-[color:var(--coffee-light)] text-sm text-[color:var(--coffee)]"
                       >
@@ -1318,7 +1324,7 @@ export default function ResearchDeskIsland({
                   <input
                     type="text"
                     value={draft.title}
-                    onChange={(event) =>
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
                       setDraft((current) => ({
                         ...current,
                         title: event.target.value.slice(0, 300),
@@ -1333,7 +1339,7 @@ export default function ResearchDeskIsland({
                   <input
                     type="text"
                     value={draft.authors}
-                    onChange={(event) =>
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
                       setDraft((current) => ({
                         ...current,
                         authors: event.target.value.slice(0, 500),
@@ -1349,7 +1355,7 @@ export default function ResearchDeskIsland({
                 Paper body
                 <textarea
                   value={draft.content}
-                  onChange={(event) =>
+                  onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) =>
                     setDraft((current) => ({
                       ...current,
                       content: event.target.value.slice(

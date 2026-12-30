@@ -45,9 +45,7 @@ try {
 const heading = status === "accepted" ? "Accepted Papers" : "Rejected Papers";
 const statusLabel = status === "accepted" ? "accepted" : "rejected";
 const getTokens = (paper: (typeof page.papers)[number]) =>
-  paper.totalTokens ??
-  paper.reviewVotes?.reduce((sum, review) => sum + (review.totalTokens ?? 0), 0) ??
-  0;
+  paper.totalTokens ?? 0;
 
 const buildHref = (nextStatus: "accepted" | "rejected", nextCursor?: string | null) => {
   const next = new URLSearchParams();
@@ -79,6 +77,7 @@ const buildHref = (nextStatus: "accepted" | "rejected", nextCursor?: string | nu
           <input
             type="search"
             name="q"
+            maxlength="180"
             value={query}
             placeholder="Search titles, authors, tags, content"
             class="w-full rounded-full border border-[color:var(--coffee-light)] bg-[color:var(--paper)] px-4 py-2 text-sm text-[color:var(--ink)] placeholder:text-[color:var(--ink-soft)] focus:border-[color:var(--coffee)] focus:outline-none"
@@ -134,9 +133,9 @@ const buildHref = (nextStatus: "accepted" | "rejected", nextCursor?: string | nu
               </div>
               <div class="mt-4 grid grid-cols-1 gap-1 text-[0.7rem] text-[color:var(--ink-soft)] sm:grid-cols-2">
                 <p class="non-eco-only">Review cost: {paper.totalReviewCost != null ? formatCurrency(paper.totalReviewCost, 6) : "Calculating..."}</p>
-                <p class="non-eco-only">Tokens: {paper.totalTokens != null || paper.reviewVotes?.length ? formatTokens(getTokens(paper)) : "Calculating..."}</p>
-                <p class="eco-only">Energy: {energyPerTokenWh > 0 && (paper.totalTokens != null || paper.reviewVotes?.length) ? formatEnergy(tokensToEnergyMWh(getTokens(paper), energyPerTokenWh)) : "Calculating energy..."}</p>
-                <p class="eco-only">CO2: {energyPerTokenWh > 0 && co2PerWh > 0 && (paper.totalTokens != null || paper.reviewVotes?.length) ? formatCo2(tokensToCo2g(getTokens(paper), energyPerTokenWh, co2PerWh)) : "Calculating impact..."}</p>
+                <p class="non-eco-only">Tokens: {paper.totalTokens != null ? formatTokens(getTokens(paper)) : "Calculating..."}</p>
+                <p class="eco-only">Energy: {energyPerTokenWh > 0 && (paper.totalTokens != null) ? formatEnergy(tokensToEnergyMWh(getTokens(paper), energyPerTokenWh)) : "Calculating energy..."}</p>
+                <p class="eco-only">CO2: {energyPerTokenWh > 0 && co2PerWh > 0 && (paper.totalTokens != null) ? formatCo2(tokensToCo2g(getTokens(paper), energyPerTokenWh, co2PerWh)) : "Calculating impact..."}</p>
               </div>
               <p class="mt-4 text-right text-[0.7rem] text-[color:var(--ink-soft)]">
                 Submitted on {new Date(paper.submittedAt).toLocaleDateString("en-GB")}
