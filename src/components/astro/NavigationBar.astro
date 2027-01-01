@@ -1,6 +1,4 @@
 ---
-import { Image } from "astro:assets";
-import logoCircle from "@/assets/media/ai_slop_logo_circle.png";
 import EcoModeToggleButton from "@/components/islands/EcoModeToggleButton";
 
 const links = [
@@ -16,7 +14,7 @@ const links = [
   <div class="flex items-center justify-between gap-3">
     <a href="/" class="flex min-w-0 items-center gap-3">
       <span class="relative h-12 w-12 shrink-0 overflow-hidden rounded-full border border-[color:var(--coffee)] bg-[color:var(--coffee-light)]/70 sm:h-14 sm:w-14">
-        <Image src={logoCircle} width={128} height={128} format="webp" quality={85} loading="eager" alt="AI Slop circular badge" class="h-full w-full object-cover" />
+        <img src="/ai_slop_logo_circle.webp" width="128" height="128" loading="eager" decoding="async" alt="AI Slop circular badge" class="h-full w-full object-cover" />
         <span class="absolute inset-1 rounded-full border border-[color:var(--coffee)] opacity-60" aria-hidden="true" />
       </span>
       <div class="min-w-0">
