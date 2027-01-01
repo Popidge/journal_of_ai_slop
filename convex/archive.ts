@@ -1,3 +1,4 @@
+import { syncLedgerContribution } from "./carbonLedger";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -50,6 +51,7 @@ export async function invalidatePart(ctx: MutationCtx, position?: number) {
 
 // Run in the same transaction as the paper change, including retries and moderation.
 export async function syncArchive(ctx: MutationCtx, paper: Doc<"papers">) {
+  await syncLedgerContribution(ctx, paper);
   const old = await summaryByPaper(ctx, paper._id);
   const search =
     old &&

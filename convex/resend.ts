@@ -10,6 +10,7 @@ export const RESEND_EMAIL_DELIVERY_FAILED =
 
 export interface ResendEmailParams {
   to: string;
+  idempotencyKey: string;
   subject: string;
   html: string;
   text?: string;
@@ -36,7 +37,7 @@ export const sendResendEmail = async (params: ResendEmailParams) => {
       subject: params.subject,
       html: params.html,
       text: params.text,
-    });
+    }, { idempotencyKey: params.idempotencyKey });
     if (result.error) {
       throw new Error("RESEND_PROVIDER_RESPONSE_ERROR");
     }

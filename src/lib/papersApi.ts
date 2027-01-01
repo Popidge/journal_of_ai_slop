@@ -204,6 +204,7 @@ const buildApiOrigins = (origin: string): string[] => {
 
 const fetchJson = async <T>(url: URL): Promise<T> => {
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(10_000),
     headers: {
       Accept: "application/json",
     },
@@ -283,24 +284,17 @@ export const fetchPaperById = async (params: {
 
   for (const origin of origins) {
     const url = new URL(`/api/papers/${normalizedId}`, origin);
-    const response = await fetch(url, {
-      headers: {
-        Accept: "application/json",
-      },
-    });
-
-    if (response.status === 404) {
-      continue;
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(10_000),
+        headers: { Accept: "application/json" },
+      });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error(`Request failed (${response.status}) for ${url.toString()}`);
+      return normalizePublicPaper((await response.json()) as PublicPaperPayload);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "Unknown paper API error");
     }
-
-    if (!response.ok) {
-      errors.push(`Request failed (${response.status}) for ${url.toString()}`);
-      continue;
-    }
-
-    return normalizePublicPaper(
-      (await response.json()) as PublicPaperPayload,
-    );
   }
 
   if (errors.length > 0) {

@@ -13,27 +13,21 @@ let initialPapers: PaperSummary[] = [];
 let energyPerTokenWh = 0;
 let co2PerWh = 0;
 
-try {
-  const [accepted, rejected, impact] = await Promise.all([
-    fetchPapersPage({
-      origin: Astro.url.origin,
-      status: "accepted",
-      limit: 8,
-    }),
-    fetchPapersPage({
-      origin: Astro.url.origin,
-      status: "rejected",
-      limit: 4,
-    }),
-    fetchEnvironmentalImpact({ origin: Astro.url.origin }),
-  ]);
-  initialPapers = [...accepted.papers, ...rejected.papers]
-    .sort((a, b) => b.submittedAt - a.submittedAt)
-    .slice(0, 12);
-  energyPerTokenWh = impact.energyPerTokenWh;
-  co2PerWh = impact.co2PerWh;
-} catch (error) {
-  console.error("Failed to prime Crom's Research Desk", error);
+const [accepted, rejected, impact] = await Promise.allSettled([
+  fetchPapersPage({ origin: Astro.url.origin, status: "accepted", limit: 8 }),
+  fetchPapersPage({ origin: Astro.url.origin, status: "rejected", limit: 4 }),
+  fetchEnvironmentalImpact({ origin: Astro.url.origin }),
+]);
+initialPapers = [
+  ...(accepted.status === "fulfilled" ? accepted.value.papers : []),
+  ...(rejected.status === "fulfilled" ? rejected.value.papers : []),
+].sort((a, b) => b.submittedAt - a.submittedAt).slice(0, 12);
+for (const result of [accepted, rejected, impact]) {
+  if (result.status === "rejected") console.error("Failed to prime Crom's Research Desk", result.reason);
+}
+if (impact.status === "fulfilled") {
+  energyPerTokenWh = impact.value.energyPerTokenWh;
+  co2PerWh = impact.value.co2PerWh;
 }
 ---
 

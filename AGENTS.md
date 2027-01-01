@@ -72,28 +72,19 @@ Expected values used by app/runtime:
 ### Build
 
 - `pnpm run build`
-- This runs the `build` script from `package.json`, currently `astro build`.
+- This runs lint and regression tests before `astro build`, including in Vercel builds.
 
 ### Lint / Typecheck
 
 - `pnpm run lint`
-- This runs `tsc` and `eslint . --ext ts,tsx --max-warnings 0`.
+- This checks the application, Node configuration and Convex TypeScript projects, ESLint, and Astro templates.
 
 ### Current Test State
 
-- No `test` script exists in `package.json`.
-- No committed `*.test.*` / `*.spec.*` files were found.
-- Current quality gate is effectively `pnpm run lint`.
-
-### Running One Test (Important)
-
-- Currently unavailable (no test runner configured yet).
-- If Vitest gets added:
-  - Single file: `pnpm vitest run path/to/file.test.ts`
-  - Single test by name: `pnpm vitest run path/to/file.test.ts -t "name"`
-- If Jest gets added:
-  - Single file: `pnpm jest path/to/file.test.ts`
-  - Single test by name: `pnpm jest path/to/file.test.ts -t "name"`
+- Run all tests: `pnpm run test`.
+- Run one file: `pnpm exec vitest run --environment edge-runtime convex/maintenance.test.ts`.
+- Run one test by name: `pnpm exec vitest run --environment edge-runtime -t "backfills legacy reviews"`.
+- Tests use Vitest and convex-test with an isolated edge-runtime database. The lint script checks all three TypeScript projects, ESLint, and Astro templates.
 
 ### Convex Operations
 
@@ -202,7 +193,7 @@ Apply these when editing Convex code:
 - Do not commit secrets (`.env*`, API keys, credentials).
 - Do not edit generated files unless regeneration is explicitly intended.
 - Prefer additive/refactoring-safe edits over broad rewrites.
-- If tests are introduced later, add `test` scripts and update single-test commands here.
+- Keep tests focused on regression risks and avoid real external services in automated tests.
 
 <!-- convex-ai-start -->
 
