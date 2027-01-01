@@ -1,3 +1,4 @@
+import { validateSubmission } from "../shared/submission";
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -378,130 +379,19 @@ router.route({
   path: "/api/papers",
   method: "POST",
   handler: httpAction(async (ctx, req) => {
-    // Validation constants (matching SubmitPaper.tsx)
-    const CONTENT_CHARACTER_LIMIT = 19000;
-    const LLM_SIGNIFIERS = [
-      "GPT",
-      "Claude",
-      "Gemini",
-      "Grok",
-      "LLaMA",
-      "Llama",
-      "Bard",
-      "Kimi",
-      "Minimax",
-      "Phi",
-      "Qwen",
-      "GLM",
-      "DeepSeek",
-      "Mistral",
-      "Mixtral",
-      "Gemma",
-      "Command",
-      "Nova",
-      "Jamba",
-    ];
-    const AVAILABLE_TAGS = [
-      "Actually Academic",
-      "Pseudo academic",
-      "Nonsense",
-      "Pure Slop",
-      "🤷‍♂️",
-    ];
-
-    let body: {
-      title?: string;
-      authors?: string;
-      content?: string;
-      tags?: string[];
-      notificationEmail?: string;
-      confirmTerms?: boolean;
-    };
-
+    let body: unknown;
     try {
       body = await req.json();
     } catch {
-      return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ error: "Invalid JSON body" }, { status: 400 });
     }
-
-    const errors: string[] = [];
-
-    // Validate title
-    if (!body.title?.trim()) {
-      errors.push("Title is required");
-    }
-
-    // Validate authors (must include at least one AI model)
-    if (!body.authors?.trim()) {
-      errors.push("Authors are required");
-    } else {
-      const includesLLM = LLM_SIGNIFIERS.some((model) =>
-        body.authors!.toLowerCase().includes(model.toLowerCase()),
-      );
-      if (!includesLLM) {
-        errors.push(
-          "Authors must mention at least one AI model such as GPT-4, Claude, or Gemini",
-        );
-      }
-    }
-
-    // Validate content
-    if (!body.content?.trim()) {
-      errors.push("Content is required");
-    } else if (body.content.length > CONTENT_CHARACTER_LIMIT) {
-      errors.push(
-        `Content must be ${CONTENT_CHARACTER_LIMIT.toLocaleString()} characters or fewer`,
-      );
-    }
-
-    // Validate tags
-    if (!body.tags || body.tags.length === 0) {
-      errors.push("At least one tag is required");
-    } else if (!Array.isArray(body.tags)) {
-      errors.push("Tags must be an array");
-    } else {
-      const invalidTags = body.tags.filter(
-        (tag) => !AVAILABLE_TAGS.includes(tag),
-      );
-      if (invalidTags.length > 0) {
-        errors.push(`Invalid tags: ${invalidTags.join(", ")}`);
-      }
-    }
-
-    // Validate email if provided
-    const normalizedEmail = body.notificationEmail?.trim();
-    if (normalizedEmail) {
-      const emailRegex =
-        /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
-      if (!emailRegex.test(normalizedEmail)) {
-        errors.push("Notification email must be a valid email address");
-      }
-    }
-
-    // Validate terms confirmation
-    if (body.confirmTerms !== true) {
-      errors.push("You must confirm the terms and conditions");
-    }
-
-    if (errors.length > 0) {
-      return new Response(
-        JSON.stringify({ error: "Validation failed", details: errors }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
+    const result = validateSubmission(body);
+    if (!result.ok) {
+      return Response.json({ error: "Validation failed", details: result.errors }, { status: 400 });
     }
 
     try {
-      // Submit the paper using the existing mutation
-      const paperId = await ctx.runMutation(api.papers.submitPaper, {
-        title: body.title!.trim(),
-        authors: body.authors!.trim(),
-        content: body.content!.trim(),
-        tags: body.tags!,
-        notificationEmail: normalizedEmail || undefined,
-      });
+      const paperId = await ctx.runMutation(api.papers.submitPaper, result.input);
 
       return new Response(
         JSON.stringify({ paperId, message: "Paper submitted successfully" }),

@@ -1,5 +1,6 @@
 import { syncPaper } from "./archive";
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { PUBLIC_PIPELINE_FAILURE_REASON } from "./paperPublicContract";
@@ -27,6 +28,41 @@ const queuedPaperResult = v.object({
   stage: pipelineStage,
 });
 
+// Each claim or transition commits its scheduled action with the queue state.
+async function scheduleStage(
+  ctx: MutationCtx,
+  queueId: Id<"papersQueue">,
+  paperId: Id<"papers">,
+  stage: PipelineStage,
+) {
+  const scheduledStageId = await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
+    queueId, paperId, stage,
+  });
+  await ctx.db.patch("papersQueue", queueId, {
+    scheduledStageId,
+    processingStartedAt: Date.now(),
+  });
+}
+
+// Only recover terminal scheduled actions. A legacy action without a job ID
+// has a conservative 30-minute grace period (longer than an action timeout).
+async function recoverInterruptedStages(ctx: MutationCtx, now: number) {
+  const candidates = await ctx.db.query("papersQueue")
+    .withIndex("by_status_and_processingStartedAt", q =>
+      q.eq("status", "processing").lte("processingStartedAt", now - 30 * 60_000))
+    .take(10);
+  for (const item of candidates) {
+    if (item.scheduledStageId) {
+      const job = await ctx.db.system.get("_scheduled_functions", item.scheduledStageId);
+      if (job?.state.kind === "pending" || job?.state.kind === "inProgress") continue;
+    }
+    console.warn("Recovering interrupted review stage", { queueId: item._id, stage: item.stage });
+    await ctx.runMutation(internal.papersQueue.releaseQueueItemAfterFailure, {
+      queueId: item._id, reason: "Interrupted scheduled stage",
+    });
+  }
+}
+
 // Run manually from the Convex dashboard with { paperId } after fixing the failure.
 // Completed reviews and publishing edits are retained, including API-error votes.
 export const retryFailedPaper = internalMutation({
@@ -42,16 +78,18 @@ export const retryFailedPaper = internalMutation({
     if (paper.moderation?.blocked) {
       throw new Error("MODERATION_BLOCKED_PAPER_CANNOT_BE_RETRIED");
     }
-    if (paper.status !== "rejected" || !paper.pipelineFailureReason) {
-      throw new Error("PAPER_HAS_NO_TERMINAL_PIPELINE_FAILURE");
-    }
-
     const existingQueueItem = await ctx.db
       .query("papersQueue")
       .withIndex("by_paperId", (q) => q.eq("paperId", args.paperId))
       .first();
-    if (existingQueueItem) {
-      throw new Error("PAPER_ALREADY_QUEUED");
+    if (existingQueueItem?.status === "failed_finalize") {
+      await ctx.db.patch("papersQueue", existingQueueItem._id, { status: "processing", stageAttempts: 0, lastError: undefined });
+      await scheduleStage(ctx, existingQueueItem._id, paper._id, "finalize");
+      return { paperId: paper._id, queueId: existingQueueItem._id, stage: "finalize" as const };
+    }
+    if (existingQueueItem) throw new Error("PAPER_ALREADY_QUEUED");
+    if (paper.status !== "rejected" || !paper.pipelineFailureReason) {
+      throw new Error("PAPER_HAS_NO_TERMINAL_PIPELINE_FAILURE");
     }
 
     let stage: PipelineStage = "moderation";
@@ -84,11 +122,7 @@ export const retryFailedPaper = internalMutation({
       pipelineFailureReason: undefined,
     });
     await syncPaper(ctx, args.paperId);
-    await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-      paperId: args.paperId,
-      queueId,
-      stage,
-    });
+    await scheduleStage(ctx, queueId, args.paperId, stage);
     console.info("Manually retrying failed paper", {
       paperId: args.paperId,
       queueId,
@@ -137,6 +171,7 @@ export const acquireNextPaperForReview = internalMutation({
   returns: v.union(v.null(), queuedPaperResult),
   handler: async (ctx) => {
     const now = Date.now();
+    await recoverInterruptedStages(ctx, now);
     const candidate = await ctx.db
       .query("papersQueue")
       .withIndex("by_status_and_retryAfter_and_queuedAt", (q) =>
@@ -154,6 +189,8 @@ export const acquireNextPaperForReview = internalMutation({
       processingStartedAt: now,
       stage: candidate.stage ?? "moderation",
     });
+
+    await scheduleStage(ctx, candidate._id, candidate.paperId, candidate.stage ?? "moderation");
 
     return {
       queueId: candidate._id,
@@ -228,6 +265,10 @@ export const rejectAfterStageFailure = internalMutation({
       stage: args.stage,
     });
     const paper = await ctx.db.get("papers", args.paperId);
+    if (args.stage === "finalize") {
+      await ctx.db.patch("papersQueue", args.queueId, { status: "failed_finalize", processingStartedAt: undefined, scheduledStageId: undefined });
+      return null;
+    }
     if (paper) {
       await ctx.runMutation(internal.papers.updatePaperStatus, {
         paperId: args.paperId,
@@ -249,7 +290,7 @@ export const releaseQueueItemAfterFailure = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const queueItem = await ctx.db.get("papersQueue", args.queueId);
-    if (!queueItem) {
+    if (!queueItem || queueItem.status !== "processing") {
       return null;
     }
 
@@ -262,6 +303,13 @@ export const releaseQueueItemAfterFailure = internalMutation({
         stageAttempts,
         reason: args.reason,
       });
+      if (queueItem.stage === "finalize") {
+        await ctx.db.patch("papersQueue", queueItem._id, {
+          status: "failed_finalize", stageAttempts, lastError: args.reason,
+          processingStartedAt: undefined, scheduledStageId: undefined,
+        });
+        return null;
+      }
       await ctx.runMutation(internal.papersQueue.rejectAfterStageFailure, {
         queueId: args.queueId,
         paperId: queueItem.paperId,
@@ -281,6 +329,7 @@ export const releaseQueueItemAfterFailure = internalMutation({
       retryAfter: Date.now() + backoffMs,
       lastError: args.reason,
       processingStartedAt: undefined,
+      scheduledStageId: undefined,
     });
     return null;
   },
@@ -336,6 +385,7 @@ export const advanceQueueStage = internalMutation({
       stage: args.stage,
       stageAttempts: 0,
     });
+    await scheduleStage(ctx, args.queueId, queueItem.paperId, args.stage);
     return null;
   },
 });

@@ -2,7 +2,7 @@
 import { internalAction } from "./_generated/server";
 import { v } from "convex/values";
 import { internal, api } from "./_generated/api";
-import { Id } from "./_generated/dataModel";
+import { Id, type Doc } from "./_generated/dataModel";
 import { OPENROUTER_ENDPOINT } from "./openrouter";
 import { sendPaperStatusNotification } from "./paperNotifications";
 import { analyzeWithContentSafety } from "./moderation";
@@ -11,7 +11,7 @@ import {
   logPipelineSmokeTest,
 } from "./pipelineSmokeTest";
 import { deriveSlopId, localPaperLink } from "./slopIdUtils";
-import { REVIEW_MAX_OUTPUT_TOKENS, REVIEW_MODELS } from "./reviewConfig";
+import { REVIEW_MAX_OUTPUT_TOKENS, REVIEW_MODELS, type ReviewModel } from "./reviewConfig";
 import {
   buildPrompt,
   parseReview,
@@ -105,13 +105,15 @@ export const runModeration = internalAction({
     }
 
     // Idempotency: if moderation already done, skip to next stage
+    if (paper.moderation?.blocked) {
+      await ctx.runMutation(internal.papersQueue.rejectAndDropQueueItem, {
+        queueId: args.queueId, paperId: paper._id,
+        reason: "Content moderation blocked: " + paper.moderation.reason,
+      });
+      return null;
+    }
     if (paper.moderation) {
       await ctx.runMutation(internal.papersQueue.advanceQueueStage, {
-        queueId: args.queueId,
-        stage: "peer_review",
-      });
-      await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-        paperId: args.paperId,
         queueId: args.queueId,
         stage: "peer_review",
       });
@@ -158,11 +160,6 @@ export const runModeration = internalAction({
         queueId: args.queueId,
         stage: "peer_review",
       });
-      await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-        paperId: args.paperId,
-        queueId: args.queueId,
-        stage: "peer_review",
-      });
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Unknown moderation error";
       await ctx.runMutation(internal.papersQueue.releaseQueueItemAfterFailure, {
@@ -174,108 +171,75 @@ export const runModeration = internalAction({
   },
 });
 
-export const runSingleReview = internalAction({
-  args: {
-    paperId: v.id("papers"),
-    model: v.union(
-      v.literal(REVIEW_MODELS[0]),
-      v.literal(REVIEW_MODELS[1]),
-      v.literal(REVIEW_MODELS[2]),
-      v.literal(REVIEW_MODELS[3]),
-      v.literal(REVIEW_MODELS[4]),
-    ),
-  },
-  returns: v.object({
-    agentId: v.string(),
-    decision: v.union(v.literal("publish_now"), v.literal("publish_after_edits"), v.literal("reject")),
-    reasoning: v.string(),
-    cost: v.number(),
-    promptTokens: v.number(),
-    completionTokens: v.number(),
-    cachedTokens: v.number(),
-    totalTokens: v.number(),
-  }),
-  handler: async (ctx, args) => {
-    const paper = await ctx.runQuery(internal.papers.internalGetPaper, { id: args.paperId });
-    if (!paper) {
-      return buildReviewVote(args.model, "reject", "Paper not found for single review.", {
+async function reviewPaper(paper: Doc<"papers">, model: ReviewModel): Promise<ReviewVote> {
+  if (isPipelineSmokeTestMode()) {
+    const modelIndex = REVIEW_MODELS.indexOf(model);
+    const decision = modelIndex < 3
+      ? "publish_now"
+      : modelIndex === 3
+        ? "publish_after_edits"
+        : "reject";
+    logPipelineSmokeTest("peer-review OpenRouter call mocked", {
+      model,
+      decision,
+    });
+    return buildReviewVote(
+      model,
+      decision,
+      `Deterministic ${decision} vote from pipeline smoke-test mode.`,
+      {
         cost: 0,
         promptTokens: 0,
         completionTokens: 0,
         cachedTokens: 0,
         totalTokens: 0,
-      });
-    }
+      },
+    );
+  }
 
-    if (isPipelineSmokeTestMode()) {
-      const modelIndex = REVIEW_MODELS.indexOf(args.model);
-      const decision = modelIndex < 3
-        ? "publish_now"
-        : modelIndex === 3
-          ? "publish_after_edits"
-          : "reject";
-      logPipelineSmokeTest("peer-review OpenRouter call mocked", {
-        model: args.model,
-        decision,
-      });
-      return buildReviewVote(
-        args.model,
-        decision,
-        `Deterministic ${decision} vote from pipeline smoke-test mode.`,
-        {
-          cost: 0,
-          promptTokens: 0,
-          completionTokens: 0,
-          cachedTokens: 0,
-          totalTokens: 0,
+  const prompt = buildPrompt(paper, model);
+  let usageData = {
+    cost: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0,
+  };
+
+  try {
+    const response = await fetch(OPENROUTER_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: REVIEW_MAX_OUTPUT_TOKENS,
+        messages: [{ role: "user", content: prompt }],
+        usage: {
+          include: true,
         },
-      );
+      }),
+    });
+
+    const responseData = await response.json();
+    usageData = deriveUsage(responseData);
+
+    if (!response.ok) {
+      console.error(`OpenRouter error for ${model}: ${response.status} ${response.statusText}`);
+      return buildReviewVote(model, "reject", `API returned ${response.status}.`, usageData);
     }
 
-    const prompt = buildPrompt(paper, args.model);
-    let usageData = {
-      cost: 0,
-      promptTokens: 0,
-      completionTokens: 0,
-      cachedTokens: 0,
-      totalTokens: 0,
-    };
+    const content = responseData?.choices?.[0]?.message?.content ?? "";
+    const parsed = parseReview(content);
 
-    try {
-      const response = await fetch(OPENROUTER_ENDPOINT, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: args.model,
-          max_tokens: REVIEW_MAX_OUTPUT_TOKENS,
-          messages: [{ role: "user", content: prompt }],
-          usage: {
-            include: true,
-          },
-        }),
-      });
-
-      const responseData = await response.json();
-      usageData = deriveUsage(responseData);
-
-      if (!response.ok) {
-        console.error(`OpenRouter error for ${args.model}: ${response.status} ${response.statusText}`);
-        return buildReviewVote(args.model, "reject", `API returned ${response.status}.`, usageData);
-      }
-
-      const content = responseData?.choices?.[0]?.message?.content ?? "";
-      const parsed = parseReview(content);
-
-      return buildReviewVote(args.model, parsed.decision, parsed.reasoning, usageData);
-    } catch (error) {
-      console.error(`Failed to review with ${args.model}:`, error);
-      return buildReviewVote(args.model, "reject", "Review failed due to an unexpected error.", usageData);
-    }
-  },
-});
+    return buildReviewVote(model, parsed.decision, parsed.reasoning, usageData);
+  } catch (error) {
+    console.error(`Failed to review with ${model}:`, error);
+    return buildReviewVote(model, "reject", "Review failed due to an unexpected error.", usageData);
+  }
+}
 
 export const runPeerReview = internalAction({
   args: {
@@ -299,11 +263,6 @@ export const runPeerReview = internalAction({
         queueId: args.queueId,
         stage: "tally",
       });
-      await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-        paperId: args.paperId,
-        queueId: args.queueId,
-        stage: "tally",
-      });
       return null;
     }
 
@@ -318,10 +277,7 @@ export const runPeerReview = internalAction({
       }
 
       const reviewPromises = selectedModels.map((model) =>
-        ctx.runAction(internal.reviewPipeline.runSingleReview, {
-          paperId: args.paperId,
-          model,
-        })
+        reviewPaper(paper, model)
       );
 
       const reviewVotes: ReviewVote[] = await Promise.all(reviewPromises);
@@ -337,11 +293,6 @@ export const runPeerReview = internalAction({
       });
 
       await ctx.runMutation(internal.papersQueue.advanceQueueStage, {
-        queueId: args.queueId,
-        stage: "tally",
-      });
-      await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-        paperId: args.paperId,
         queueId: args.queueId,
         stage: "tally",
       });
@@ -379,11 +330,6 @@ export const runTally = internalAction({
         queueId: args.queueId,
         stage: nextStage,
       });
-      await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-        paperId: args.paperId,
-        queueId: args.queueId,
-        stage: nextStage,
-      });
       return null;
     }
 
@@ -413,11 +359,6 @@ export const runTally = internalAction({
       queueId: args.queueId,
       stage: nextStage,
     });
-    await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-      paperId: args.paperId,
-      queueId: args.queueId,
-      stage: nextStage,
-    });
 
     return null;
   },
@@ -442,11 +383,6 @@ export const runPublishingEditorStage = internalAction({
     // Idempotency: if publishing editor already ran, skip to finalize
     if (paper.publishingEditor) {
       await ctx.runMutation(internal.papersQueue.advanceQueueStage, {
-        queueId: args.queueId,
-        stage: "finalize",
-      });
-      await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-        paperId: args.paperId,
         queueId: args.queueId,
         stage: "finalize",
       });
@@ -523,11 +459,6 @@ export const runPublishingEditorStage = internalAction({
         queueId: args.queueId,
         stage: "finalize",
       });
-      await ctx.scheduler.runAfter(0, internal.reviewPipeline.runStage, {
-        paperId: args.paperId,
-        queueId: args.queueId,
-        stage: "finalize",
-      });
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Unknown publishing editor error";
       await ctx.runMutation(internal.papersQueue.releaseQueueItemAfterFailure, {
@@ -588,7 +519,7 @@ export const runFinalize = internalAction({
         });
       }
 
-      // Email notification (idempotent via reserve after success)
+      // Reserve a stable provider idempotency key before sending.
       const notificationEmail = (
         args.notificationEmail ?? queuedNotificationEmail ?? undefined
       )?.trim();
@@ -599,18 +530,20 @@ export const runFinalize = internalAction({
           .slice(0, 3)
           .join(" · ");
 
-        await sendPaperStatusNotification({
-          to: notificationEmail,
-          paperId: args.paperId,
-          paperTitle: paper.title,
-          status: paper.status,
-          reviewSummary: reviewSummary || undefined,
+        const notification = await ctx.runMutation(internal.papers.reserveStatusNotification, {
+          paperId: args.paperId, status: paper.status, recipient: notificationEmail,
         });
-        await ctx.runMutation(internal.papers.reserveStatusNotification, {
-          paperId: args.paperId,
-          status: paper.status,
-          recipient: notificationEmail,
-        });
+        if (notification) {
+          await sendPaperStatusNotification({
+            idempotencyKey: notification.idempotencyKey,
+            to: notificationEmail,
+            paperId: args.paperId,
+            paperTitle: paper.title,
+            status: paper.status,
+            reviewSummary: reviewSummary || undefined,
+          });
+          await ctx.runMutation(internal.papers.completeStatusNotification, { notificationId: notification.notificationId });
+        }
       }
 
       await ctx.runMutation(internal.papersQueue.completeQueueItem, {
@@ -635,22 +568,6 @@ export const processNextQueuedReview = internalAction({
     if (!queueItem) {
       console.info("Council cron ticked but queue is empty.");
       return null;
-    }
-
-    try {
-      await ctx.runAction(internal.reviewPipeline.runStage, {
-        paperId: queueItem.paperId,
-        queueId: queueItem.queueId,
-        stage: queueItem.stage,
-        notificationEmail: queueItem.notificationEmail ?? undefined,
-      });
-    } catch (error) {
-      const failureReason = error instanceof Error ? error.message : "Unknown failure";
-      console.error("Queued review stage failed", { queueItem, failureReason });
-      await ctx.runMutation(internal.papersQueue.releaseQueueItemAfterFailure, {
-        queueId: queueItem.queueId,
-        reason: `Review pipeline stage failed and will retry: ${failureReason || "unknown failure"}`,
-      });
     }
 
     return null;

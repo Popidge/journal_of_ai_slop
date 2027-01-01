@@ -36,6 +36,7 @@ const buildStatusCopy = (status: PaperStatus) =>
 
 export interface PaperStatusNotification {
   to: string;
+  idempotencyKey: string;
   paperId: Id<"papers">;
   paperTitle: string;
   status: PaperStatus;
@@ -76,6 +77,7 @@ Read more: ${ctaUrl}`;
 
   await sendResendEmail({
     to: params.to,
+    idempotencyKey: params.idempotencyKey,
     subject,
     html,
     text,

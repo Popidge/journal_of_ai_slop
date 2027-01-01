@@ -1,4 +1,4 @@
-import { internalMutation } from "./_generated/server";
+import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -81,6 +81,16 @@ export const ensureHighlightedPaperRecord = internalMutation({
       });
     }
     return null;
+  },
+});
+
+export const hasPublicationPost = internalQuery({
+  args: { paperId: v.id("papers") },
+  returns: v.boolean(),
+  handler: async (ctx, { paperId }) => {
+    const event = await ctx.db.query("publishedEvents")
+      .withIndex("by_key", q => q.eq("key", `${paperId}:new_publication`)).unique();
+    return event !== null;
   },
 });
 

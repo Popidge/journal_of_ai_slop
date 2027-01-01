@@ -43,7 +43,7 @@ const publishingEditor = v.object({
   totalTokens: v.optional(v.number()),
 });
 
-const queueStatus = v.union(v.literal("pending"), v.literal("processing"));
+const queueStatus = v.union(v.literal("pending"), v.literal("processing"), v.literal("failed_finalize"));
 
 const pipelineStage = v.union(
   v.literal("moderation"),
@@ -147,6 +147,7 @@ export default defineSchema({
     lastError: v.optional(v.string()),
     attempts: v.optional(v.number()),
     processingStartedAt: v.optional(v.number()),
+    scheduledStageId: v.optional(v.id("_scheduled_functions")),
     notificationEmail: v.optional(v.string()),
     stage: v.optional(pipelineStage),
     stageAttempts: v.optional(v.number()),
@@ -154,6 +155,7 @@ export default defineSchema({
   })
     .index("by_paperId", ["paperId"])
     .index("by_status_and_queuedAt", ["status", "queuedAt"])
+    .index("by_status_and_processingStartedAt", ["status", "processingStartedAt"])
     .index("by_status_and_retryAfter_and_queuedAt", [
       "status",
       "retryAfter",
@@ -164,6 +166,18 @@ export default defineSchema({
     energyPerTokenWh: v.number(),
     co2PerWh: v.number(),
   }).index("by_label", ["label"]),
+
+  carbonLedgerContributions: defineTable({
+    paperId: v.id("papers"),
+    tokens: v.number(),
+  }).index("by_paperId", ["paperId"]),
+  carbonLedgerTotals: defineTable({
+    paperCount: v.number(),
+    totalTokens: v.number(),
+    lastIncludedReviewedAt: v.optional(v.number()),
+    ready: v.boolean(),
+    cursor: v.union(v.string(), v.null()),
+  }),
 
   carbonLedgerSnapshots: defineTable({
     label: v.string(),
@@ -247,6 +261,8 @@ export default defineSchema({
     status: v.union(v.literal("accepted"), v.literal("rejected")),
     recipient: v.string(),
     createdAt: v.number(),
+    pending: v.optional(v.boolean()),
+    retryWindowStartedAt: v.optional(v.number()),
   }).index("by_key", ["key"]),
 
   sitemaps: defineTable({

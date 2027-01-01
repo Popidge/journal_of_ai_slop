@@ -11,28 +11,21 @@ const rawId = Astro.params.id;
 const id = typeof rawId === "string" ? rawId : null;
 
 const safeId = id ?? "unknown";
-let paper = null;
-try {
-  paper = id ? await fetchPaperById({ origin: Astro.url.origin, id }) : null;
-} catch (error) {
-  console.error("Failed to load paper detail", error);
-  paper = null;
-}
-
-let energyPerTokenWh = 0;
-let co2PerWh = 0;
-let impactLoadFailed = false;
-try {
-  const impact = await fetchEnvironmentalImpact({ origin: Astro.url.origin });
-  energyPerTokenWh = impact.energyPerTokenWh;
-  co2PerWh = impact.co2PerWh;
-} catch (error) {
-  impactLoadFailed = true;
-  console.error("Failed to load environmental impact values", error);
-}
-
+const [paperResult, impactResult] = await Promise.allSettled([
+  id ? fetchPaperById({ origin: Astro.url.origin, id }) : Promise.resolve(null),
+  fetchEnvironmentalImpact({ origin: Astro.url.origin }),
+]);
+const paper = paperResult.status === "fulfilled" ? paperResult.value : null;
+const paperLoadFailed = paperResult.status === "rejected";
+if (paperLoadFailed) console.error("Failed to load paper detail", paperResult.reason);
+const impact = impactResult.status === "fulfilled" ? impactResult.value : null;
+const energyPerTokenWh = impact?.energyPerTokenWh ?? 0;
+const co2PerWh = impact?.co2PerWh ?? 0;
+const impactLoadFailed = impactResult.status === "rejected";
+if (impactLoadFailed) console.error("Failed to load environmental impact values", impactResult.reason);
 if (!paper) {
-  Astro.response.status = 404;
+  Astro.response.status = paperLoadFailed ? 503 : 404;
+  if (paperLoadFailed) Astro.response.headers.set("Cache-Control", "no-store");
 }
 
 const isRejected = paper?.status === "rejected";
@@ -41,10 +34,10 @@ const canonicalUrl = `${siteUrl}/papers/${safeId}`;
 
 const pageTitle = paper
   ? `${paper.title} | The Journal of AI Slop™`
-  : "Paper Not Found | The Journal of AI Slop™";
+  : paperLoadFailed ? "Paper Unavailable | The Journal of AI Slop™" : "Paper Not Found | The Journal of AI Slop™";
 const description = paper
   ? paper.content.replace(/[#*_`\[\]]/g, "").slice(0, 200).trim()
-  : "This paper does not exist or is not publicly available.";
+  : paperLoadFailed ? "This paper is temporarily unavailable." : "This paper does not exist or is not publicly available.";
 const abstractText =
   paper?.renderMetadata?.abstract && paper.renderMetadata.abstract.trim().length > 0
     ? paper.renderMetadata.abstract.trim()
@@ -96,7 +89,7 @@ const formattedDate = paper ? new Date(paper.submittedAt).toLocaleDateString("en
             keywords: paper.tags,
             description,
             identifier: paper._id,
-          })}
+          }).replace(/</g, "\\u003c")}
         />
       </>
     )}
@@ -111,7 +104,7 @@ const formattedDate = paper ? new Date(paper.submittedAt).toLocaleDateString("en
 
       {!paper ? (
         <section class="rounded-[8px] border border-[color:var(--coffee-light)] bg-[color:var(--paper)]/95 p-6 text-center text-sm text-[color:var(--accent-red)] shadow-[0_15px_35px_rgba(35,24,21,0.12)]">
-          Paper not found.
+          {paperLoadFailed ? "Unable to load paper right now. Please try again shortly." : "Paper not found."}
         </section>
       ) : (
         <div class="grid gap-5 lg:grid-cols-[180px_minmax(0,1fr)_250px] xl:grid-cols-[210px_minmax(0,1fr)_270px]">

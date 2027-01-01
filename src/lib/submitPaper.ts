@@ -1,11 +1,6 @@
-export type SubmitPaperInput = {
-  title: string;
-  authors: string;
-  content: string;
-  tags: string[];
-  notificationEmail?: string;
-  confirmTerms: true;
-};
+import type { SubmissionInput } from "../../shared/submission";
+
+export type SubmitPaperInput = SubmissionInput;
 
 export type SubmitPaperResponse = {
   paperId: string;

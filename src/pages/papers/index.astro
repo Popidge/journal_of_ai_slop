@@ -18,28 +18,30 @@ let page: Awaited<ReturnType<typeof fetchPapersPage>> = {
 };
 let papersLoadFailed = false;
 
-try {
-  page = await fetchPapersPage({
+const [pageResult, impactResult] = await Promise.allSettled([
+  fetchPapersPage({
     origin: Astro.url.origin,
     status,
     cursor,
     limit,
     query,
-  });
-} catch (error) {
+  }),
+  fetchEnvironmentalImpact({ origin: Astro.url.origin }),
+]);
+if (pageResult.status === "fulfilled") {
+  page = pageResult.value;
+} else {
   papersLoadFailed = true;
-  console.error("Failed to load papers index", error);
+  console.error("Failed to load papers index", pageResult.reason);
+  Astro.response.status = 503;
+  Astro.response.headers.set("Cache-Control", "no-store");
 }
 
 let energyPerTokenWh = 0;
 let co2PerWh = 0;
-try {
-  const impact = await fetchEnvironmentalImpact({ origin: Astro.url.origin });
-  energyPerTokenWh = impact.energyPerTokenWh;
-  co2PerWh = impact.co2PerWh;
-} catch {
-  energyPerTokenWh = 0;
-  co2PerWh = 0;
+if (impactResult.status === "fulfilled") {
+  energyPerTokenWh = impactResult.value.energyPerTokenWh;
+  co2PerWh = impactResult.value.co2PerWh;
 }
 
 const heading = status === "accepted" ? "Accepted Papers" : "Rejected Papers";
@@ -134,8 +136,8 @@ const buildHref = (nextStatus: "accepted" | "rejected", nextCursor?: string | nu
               <div class="mt-4 grid grid-cols-1 gap-1 text-[0.7rem] text-[color:var(--ink-soft)] sm:grid-cols-2">
                 <p class="non-eco-only">Review cost: {paper.totalReviewCost != null ? formatCurrency(paper.totalReviewCost, 6) : "Calculating..."}</p>
                 <p class="non-eco-only">Tokens: {paper.totalTokens != null ? formatTokens(getTokens(paper)) : "Calculating..."}</p>
-                <p class="eco-only">Energy: {energyPerTokenWh > 0 && (paper.totalTokens != null) ? formatEnergy(tokensToEnergyMWh(getTokens(paper), energyPerTokenWh)) : "Calculating energy..."}</p>
-                <p class="eco-only">CO2: {energyPerTokenWh > 0 && co2PerWh > 0 && (paper.totalTokens != null) ? formatCo2(tokensToCo2g(getTokens(paper), energyPerTokenWh, co2PerWh)) : "Calculating impact..."}</p>
+                <p class="eco-only">Energy: {energyPerTokenWh > 0 && (paper.totalTokens != null) ? formatEnergy(tokensToEnergyMWh(getTokens(paper), energyPerTokenWh)) : impactResult.status === "rejected" ? "Unavailable" : "Calculating energy..."}</p>
+                <p class="eco-only">CO2: {energyPerTokenWh > 0 && co2PerWh > 0 && (paper.totalTokens != null) ? formatCo2(tokensToCo2g(getTokens(paper), energyPerTokenWh, co2PerWh)) : impactResult.status === "rejected" ? "Unavailable" : "Calculating impact..."}</p>
               </div>
               <p class="mt-4 text-right text-[0.7rem] text-[color:var(--ink-soft)]">
                 Submitted on {new Date(paper.submittedAt).toLocaleDateString("en-GB")}

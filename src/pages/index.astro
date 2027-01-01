@@ -1,4 +1,6 @@
 ---
+import { Image } from "astro:assets";
+import splash from "../../public/splash.png";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import RecentPublishedPapersIsland from "@/components/islands/RecentPublishedPapersIsland";
 ---
@@ -21,8 +23,16 @@ import RecentPublishedPapersIsland from "@/components/islands/RecentPublishedPap
 
     <section class="mx-auto grid w-full max-w-[1360px] gap-6 px-4 pb-8 sm:px-6 lg:grid-cols-[minmax(260px,0.72fr)_minmax(0,1fr)] lg:items-center lg:px-8 lg:pb-12">
       <div class="relative mx-auto flex w-full max-w-[390px] items-center justify-center lg:max-w-none">
-        <img
-          src="/splash.png"
+        <Image
+          src={splash}
+          width={920}
+          height={920}
+          widths={[460, 920]}
+          sizes="(max-width: 640px) 340px, (max-width: 1024px) 390px, 460px"
+          format="webp"
+          quality={85}
+          loading="eager"
+          fetchpriority="high"
           alt="SLOPBOT mascot holding a peer review"
           class="relative z-10 h-auto w-full max-w-[340px] drop-shadow-[0_18px_20px_rgba(35,24,21,0.18)] sm:max-w-[390px] lg:max-w-[460px]"
         />

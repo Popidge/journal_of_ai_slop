@@ -23,7 +23,15 @@ A satirical academic journal where the papers are too glitchy to be real, but th
 
 `convex/schema.ts` defines the `papers` table with the canonical fields (`title`, `authors`, `content`, `tags`, `submittedAt`, `status`, `reviewVotes`, `totalReviewCost`).
 
-`convex/papers.ts` exports the public mutations/queries (`submitPaper`, `getPaper`, `listPapers`) plus internal helpers for scheduled review updates. The schema uses precise `v.union` types so decisions are always one of `publish_now`, `publish_after_edits`, or `reject`.
+`convex/papers.ts` exports the public mutations/queries (`submitPaper`, `getPaper`, `listPapers`) plus internal helpers for scheduled review updates. Direct submission calls require `confirmTerms: true` and use the same validation as the HTTP endpoint. Public reads exclude unfinished and moderation-blocked papers. The schema uses precise `v.union` types so decisions are always one of `publish_now`, `publish_after_edits`, or `reject`.
+
+### Maintenance and recovery
+
+- The council cron claims at most one eligible review every ten minutes. Queue claims and stage transitions schedule their next action atomically. The cron recovers interrupted stages after a 30-minute grace period.
+- Exhausted finalization attempts leave the paper's verdict intact and preserve the queue entry as `failed_finalize`. After resolving the underlying problem, run `papersQueue:retryFailedPaper` from the Convex dashboard with the affected paper ID.
+- Notifications reuse a stable Resend idempotency key. If an unresolved notification is over 23 hours old, check the provider's delivery history before calling `papers:reconcileStatusNotification` with its notification ID and confirmed delivery outcome, then retry finalization.
+- The carbon ledger builds its contribution totals from historical papers in bounded batches on the first daily calculation. The previous snapshot stays visible until the backfill completes. Future daily snapshots read the accumulated totals. The existing internal `carbonLedger:rebuildLedgerSnapshot` can independently reconcile contributions and refresh the snapshot.
+- Run `pnpm run lint` and `pnpm run test` locally. The production build runs both checks before compiling Astro.
 
 `convex/actions.ts` houses the `reviewPaper` action that:
 

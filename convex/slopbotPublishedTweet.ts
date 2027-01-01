@@ -22,6 +22,8 @@ export const tweetPublishedPaper = internalAction({
       return null;
     }
 
+    if (await ctx.runQuery(internal.slopbotTweets.hasPublicationPost, { paperId: args.paperId })) return null;
+
     const runId = randomUUID();
     const paper = await ctx.runQuery(internal.papers.internalGetPaper, { id: args.paperId });
     if (!paper) {

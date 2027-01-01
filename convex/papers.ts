@@ -1,3 +1,4 @@
+import { validateSubmission } from "../shared/submission";
 import { syncPaper } from "./archive";
 import { query, mutation, internalMutation, internalQuery } from "./_generated/server";
 import { paginationOptsValidator } from "convex/server";
@@ -115,6 +116,9 @@ type PublicPaperDoc = Omit<PaperDoc, "pipelineFailureReason"> & {
   pipelineFailureReason?: typeof PUBLIC_PIPELINE_FAILURE_REASON;
 };
 
+const isPublicPaper = (paper: PaperDoc) =>
+  !paper.moderation?.blocked && (paper.status === "accepted" || paper.status === "rejected");
+
 const toPublicPaper = (paper: PaperDoc): PublicPaperDoc => {
   const { pipelineFailureReason, ...publicFields } = paper;
   const publicFailureReason = toPublicPipelineFailureReason(
@@ -132,19 +136,23 @@ export const submitPaper = mutation({
     content: v.string(),
     tags: v.array(v.string()),
     notificationEmail: v.optional(v.string()),
+    confirmTerms: v.literal(true),
   },
   returns: v.id("papers"),
   handler: async (ctx, args) => {
+    const result = validateSubmission(args);
+    if (!result.ok) throw new Error(result.errors.join(". "));
+    const input = result.input;
     const paperId = await ctx.db.insert("papers", {
-      title: args.title,
-      authors: args.authors,
-      content: args.content,
-      tags: args.tags,
+      title: input.title,
+      authors: input.authors,
+      content: input.content,
+      tags: input.tags,
       submittedAt: Date.now(),
       status: "pending",
     });
 
-    const normalizedEmail = args.notificationEmail?.trim();
+    const normalizedEmail = input.notificationEmail;
 
     await ctx.runMutation(internal.papersQueue.enqueuePaper, {
       paperId,
@@ -159,7 +167,7 @@ export const getPaper = query({
   returns: v.union(publicPaperProjection, v.null()),
   handler: async (ctx, args) => {
     const paper = await ctx.db.get("papers", args.id);
-    return paper ? toPublicPaper(paper) : null;
+    return paper && isPublicPaper(paper) ? toPublicPaper(paper) : null;
   },
 });
 
@@ -181,18 +189,22 @@ export const listPapers = query({
     const requestedLimit = args.limit ?? 20;
     const limit = Math.min(Math.max(requestedLimit, 1), 50);
 
-    const statusFilter = args.status;
-
-    if (statusFilter) {
-      const statusQuery = ctx.db
+    const statuses = args.status ? [args.status] : ["accepted", "rejected"] as const;
+    const pages = await Promise.all(statuses.map(async (status) => {
+      if (status !== "accepted" && status !== "rejected") return [];
+      return await ctx.db
         .query("papers")
-        .withIndex("by_status", (inner) => inner.eq("status", statusFilter));
-      const papers = await statusQuery.order("desc").take(limit);
-      return papers.map(toPublicPaper);
-    }
-
-    const papers = await ctx.db.query("papers").order("desc").take(limit);
-    return papers.map(toPublicPaper);
+        .withIndex("by_status", (q) => q.eq("status", status))
+        // Legacy papers may lack moderation metadata. Filter before limiting results.
+        // eslint-disable-next-line @convex-dev/no-filter-in-query
+        .filter((q) => q.neq(q.field("moderation.blocked"), true))
+        .order("desc")
+        .take(limit);
+    }));
+    return pages.flat()
+      .sort((a, b) => b._creationTime - a._creationTime)
+      .slice(0, limit)
+      .map(toPublicPaper);
   },
 });
 
@@ -342,26 +354,59 @@ export const reserveStatusNotification = internalMutation({
     status: publicStatusValidator,
     recipient: v.string(),
   },
-  returns: v.boolean(),
+  returns: v.union(v.object({
+    notificationId: v.id("notificationEvents"),
+    idempotencyKey: v.string(),
+  }), v.null()),
   handler: async (ctx, args) => {
-    const normalizedRecipient = args.recipient.trim().toLowerCase();
-    const key = `${args.paperId}:${args.status}:${normalizedRecipient}`;
-    const existing = await ctx.db
-      .query("notificationEvents")
-      .withIndex("by_key", (q) => q.eq("key", key))
-      .unique();
-
+    const recipient = args.recipient.trim().toLowerCase();
+    const key = `${args.paperId}:${args.status}:${recipient}`;
+    const existing = await ctx.db.query("notificationEvents")
+      .withIndex("by_key", q => q.eq("key", key)).unique();
     if (existing) {
-      return false;
+      // Legacy rows were written after successful delivery.
+      if (!existing.pending) return null;
+      // Resend only retains keys for 24 hours. An old ambiguous send needs
+      // operator reconciliation before it can safely be replayed.
+      if (Date.now() - (existing.retryWindowStartedAt ?? existing.createdAt) >= 23 * 60 * 60_000) {
+        throw new Error("NOTIFICATION_REQUIRES_DELIVERY_RECONCILIATION");
+      }
+      return {
+        notificationId: existing._id,
+        idempotencyKey: existing.retryWindowStartedAt
+          ? `${existing._id}:${existing.retryWindowStartedAt}`
+          : existing._id,
+      };
     }
-
-    await ctx.db.insert("notificationEvents", {
-      key,
-      paperId: args.paperId,
-      status: args.status,
-      recipient: normalizedRecipient,
-      createdAt: Date.now(),
+    const notificationId = await ctx.db.insert("notificationEvents", {
+      key, paperId: args.paperId, status: args.status, recipient,
+      createdAt: Date.now(), pending: true,
     });
-    return true;
+    return { notificationId, idempotencyKey: notificationId };
+  },
+});
+
+export const completeStatusNotification = internalMutation({
+  args: { notificationId: v.id("notificationEvents") },
+  returns: v.null(),
+  handler: async (ctx, { notificationId }) => {
+    await ctx.db.patch("notificationEvents", notificationId, { pending: false });
+    return null;
+  },
+});
+
+// Operator-only recovery after checking the provider's delivery history.
+export const reconcileStatusNotification = internalMutation({
+  args: { notificationId: v.id("notificationEvents"), delivered: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { notificationId, delivered }) => {
+    const notification = await ctx.db.get("notificationEvents", notificationId);
+    if (!notification?.pending) return null;
+    if (delivered) {
+      await ctx.db.patch("notificationEvents", notificationId, { pending: false });
+    } else {
+      await ctx.db.patch("notificationEvents", notificationId, { retryWindowStartedAt: Date.now() });
+    }
+    return null;
   },
 });

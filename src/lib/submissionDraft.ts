@@ -1,34 +1,6 @@
-export const AVAILABLE_TAGS = [
-  "Actually Academic",
-  "Pseudo academic",
-  "Nonsense",
-  "Pure Slop",
-  "🤷‍♂️",
-] as const;
+import { CONTENT_CHARACTER_LIMIT, isAvailableTag } from "../../shared/submission";
+export { AVAILABLE_TAGS, LLM_SIGNIFIERS, CONTENT_CHARACTER_LIMIT, isAvailableTag, includesLlmAuthor } from "../../shared/submission";
 
-export const LLM_SIGNIFIERS = [
-  "GPT",
-  "Claude",
-  "Gemini",
-  "Grok",
-  "LLaMA",
-  "Llama",
-  "Bard",
-  "Kimi",
-  "Minimax",
-  "Phi",
-  "Qwen",
-  "GLM",
-  "DeepSeek",
-  "Mistral",
-  "Mixtral",
-  "Gemma",
-  "Command",
-  "Nova",
-  "Jamba",
-] as const;
-
-export const CONTENT_CHARACTER_LIMIT = 19000;
 export const CONTENT_WARNING_THRESHOLD = 18000;
 export const RESEARCH_DESK_DRAFT_KEY = "slop_research_desk_draft";
 
@@ -50,16 +22,6 @@ export const emptySubmissionDraft = (): SubmissionDraft => ({
   content: "",
   tags: [],
 });
-
-export const isAvailableTag = (
-  value: string,
-): value is (typeof AVAILABLE_TAGS)[number] =>
-  AVAILABLE_TAGS.some((tag) => tag === value);
-
-export const includesLlmAuthor = (authors: string): boolean =>
-  LLM_SIGNIFIERS.some((model) =>
-    authors.toLowerCase().includes(model.toLowerCase()),
-  );
 
 export const readResearchDeskDraft = (): ResearchDeskDraft | null => {
   if (typeof window === "undefined") {
