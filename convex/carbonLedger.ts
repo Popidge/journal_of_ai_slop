@@ -133,6 +133,25 @@ export const getLedger = query({
   },
 });
 
+async function latestIncludedReviewedAt(ctx: MutationCtx): Promise<number | undefined> {
+  const latest = await Promise.all((["accepted", "rejected"] as const).map(status =>
+    ctx.db.query("papers")
+      .withIndex("by_status_reviewedAt", q =>
+        q.eq("status", status).gt("reviewedAt", undefined))
+      // The index starts at the latest reviewed paper; skip ineligible rows
+      // without requiring a new materialized index for this infrequent lookup.
+      // eslint-disable-next-line @convex-dev/no-filter-in-query
+      .filter(q => q.and(
+        q.neq(q.field("moderation.blocked"), true),
+        q.gt(q.field("totalTokens"), 0),
+      ))
+      .order("desc")
+      .first()
+  ));
+  const timestamps = latest.flatMap(paper => paper?.reviewedAt === undefined ? [] : [paper.reviewedAt]);
+  return timestamps.length ? Math.max(...timestamps) : undefined;
+}
+
 // The contribution is tracked independently of the review timestamp. This
 // makes replay and later editing idempotent, including during backfill.
 export async function syncLedgerContribution(ctx: MutationCtx, paper: Doc<"papers">) {
@@ -146,12 +165,14 @@ export async function syncLedgerContribution(ctx: MutationCtx, paper: Doc<"paper
   if (previous === tokens) return;
 
   const totals = await getOrCreateTotals(ctx);
+  const reviewedAt = paper.reviewedAt;
+  const lastIncludedReviewedAt = tokens > 0 && reviewedAt !== undefined
+    ? Math.max(totals.lastIncludedReviewedAt ?? reviewedAt, reviewedAt)
+    : await latestIncludedReviewedAt(ctx);
   await ctx.db.patch("carbonLedgerTotals", totals._id, {
     totalTokens: totals.totalTokens + tokens - previous,
     paperCount: totals.paperCount + Number(tokens > 0) - Number(previous > 0),
-    lastIncludedReviewedAt: tokens > 0
-      ? Math.max(totals.lastIncludedReviewedAt ?? 0, paper.reviewedAt ?? 0)
-      : totals.lastIncludedReviewedAt,
+    lastIncludedReviewedAt,
   });
   if (existing && tokens === 0) await ctx.db.delete("carbonLedgerContributions", existing._id);
   else if (existing) await ctx.db.patch("carbonLedgerContributions", existing._id, { tokens });
@@ -200,7 +221,13 @@ export const backfillLedger = internalMutation({
       ready: page.isDone,
       cursor: page.isDone ? null : page.continueCursor,
     });
-    if (page.isDone) await writeSnapshot(ctx);
+    if (page.isDone) {
+      // Recompute from eligible papers even when every contribution was unchanged.
+      await ctx.db.patch("carbonLedgerTotals", totals._id, {
+        lastIncludedReviewedAt: await latestIncludedReviewedAt(ctx),
+      });
+      await writeSnapshot(ctx);
+    }
     else if (continueAutomatically) {
       await ctx.scheduler.runAfter(250, internal.carbonLedger.backfillLedger, {});
     }

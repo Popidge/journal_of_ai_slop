@@ -23,6 +23,36 @@ afterEach(() => {
 });
 
 describe("submission and public visibility", () => {
+  it("fills public lists with visible papers before applying the limit", async () => {
+    const t = convexTest(schema, modules);
+    const [accepted, rejected] = await t.run(async ctx => {
+      const paper = {
+        title: submission.title, authors: submission.authors, content: submission.content,
+        tags: submission.tags, submittedAt: 1,
+      };
+      const accepted = await ctx.db.insert("papers", { ...paper, status: "accepted" });
+      const rejected = await ctx.db.insert("papers", { ...paper, status: "rejected" });
+      await ctx.db.insert("papers", { ...paper, status: "pending" });
+      await ctx.db.insert("papers", { ...paper, status: "under_review" });
+      for (const status of ["accepted", "rejected"] as const) {
+        await ctx.db.insert("papers", {
+          ...paper, status, moderation: { blocked: true, overallSeverity: 1, categories: [], reason: "fixture", blockedAt: 2 },
+        });
+      }
+      return [accepted, rejected];
+    });
+    const list = async (status?: Doc<"papers">["status"], limit = 1) => {
+      const results: Doc<"papers">[] = await t.query(api.papers.listPapers, { status, limit });
+      return results.map(paper => paper._id);
+    };
+    expect(await list()).toEqual([rejected]);
+    expect(await list(undefined, 2)).toEqual([rejected, accepted]);
+    expect(await list("accepted")).toEqual([accepted]);
+    expect(await list("rejected")).toEqual([rejected]);
+    expect(await list("pending")).toEqual([]);
+    expect(await list("under_review")).toEqual([]);
+  });
+
   it("enforces the same rules on both submission entry points", async () => {
     const t = convexTest(schema, modules);
     const invalidInputs = [
@@ -156,6 +186,44 @@ describe("durable publication", () => {
 });
 
 describe("carbon ledger", () => {
+  it("recomputes the latest included timestamp after removal and explicit rebuild", async () => {
+    const t = convexTest(schema, modules);
+    const [older, newer] = await t.run(async ctx => {
+      const paper = {
+        title: submission.title, authors: submission.authors, content: submission.content,
+        tags: submission.tags, submittedAt: 1, totalTokens: 100,
+      };
+      const older = await ctx.db.insert("papers", { ...paper, status: "accepted", reviewedAt: 2 });
+      const newer = await ctx.db.insert("papers", { ...paper, status: "rejected", reviewedAt: 3 });
+      await ctx.db.insert("papers", { ...paper, status: "accepted", reviewedAt: 4, totalTokens: 0 });
+      return [older, newer];
+    });
+    const read = async () => (await t.query(api.carbonLedger.getLedger, {})).snapshot;
+    await t.mutation(internal.carbonLedger.backfillLedger, {});
+    expect(await read()).toMatchObject({ paperCount: 2, totalTokens: 200, lastIncludedReviewedAt: 3 });
+
+    await t.mutation(internal.papers.updatePaperStatus, { paperId: newer, status: "pending" });
+    await t.mutation(internal.carbonLedger.refreshLedgerSnapshot, {});
+    expect(await read()).toMatchObject({ paperCount: 1, totalTokens: 100, lastIncludedReviewedAt: 2 });
+
+    // Simulate a previously stored stale maximum with unchanged contributions.
+    await t.run(async ctx => {
+      const totals = await ctx.db.query("carbonLedgerTotals").unique();
+      if (!totals) throw new Error("Missing totals");
+      await ctx.db.patch("carbonLedgerTotals", totals._id, { lastIncludedReviewedAt: 999 });
+    });
+    await t.action(internal.carbonLedger.rebuildLedgerSnapshot, {});
+    expect(await read()).toMatchObject({ paperCount: 1, totalTokens: 100, lastIncludedReviewedAt: 2 });
+
+    await t.mutation(internal.papers.redactPaperContent, {
+      paperId: older,
+      moderation: { blocked: true, overallSeverity: 1, categories: [], reason: "fixture", blockedAt: 5 },
+    });
+    await t.mutation(internal.carbonLedger.refreshLedgerSnapshot, {});
+    expect(await read()).toMatchObject({ paperCount: 0, totalTokens: 0 });
+    expect((await read())?.lastIncludedReviewedAt).toBeUndefined();
+  });
+
   it("backfills legacy reviews and counts later edits, repeats and redaction correctly", async () => {
     const t = convexTest(schema, modules);
     const legacyId = await t.run(ctx => ctx.db.insert("papers", {

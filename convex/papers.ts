@@ -189,18 +189,22 @@ export const listPapers = query({
     const requestedLimit = args.limit ?? 20;
     const limit = Math.min(Math.max(requestedLimit, 1), 50);
 
-    const statusFilter = args.status;
-
-    if (statusFilter) {
-      const statusQuery = ctx.db
+    const statuses = args.status ? [args.status] : ["accepted", "rejected"] as const;
+    const pages = await Promise.all(statuses.map(async (status) => {
+      if (status !== "accepted" && status !== "rejected") return [];
+      return await ctx.db
         .query("papers")
-        .withIndex("by_status", (inner) => inner.eq("status", statusFilter));
-      const papers = await statusQuery.order("desc").take(limit);
-      return papers.filter(isPublicPaper).map(toPublicPaper);
-    }
-
-    const papers = await ctx.db.query("papers").order("desc").take(limit);
-    return papers.filter(isPublicPaper).map(toPublicPaper);
+        .withIndex("by_status", (q) => q.eq("status", status))
+        // Legacy papers may lack moderation metadata. Filter before limiting results.
+        // eslint-disable-next-line @convex-dev/no-filter-in-query
+        .filter((q) => q.neq(q.field("moderation.blocked"), true))
+        .order("desc")
+        .take(limit);
+    }));
+    return pages.flat()
+      .sort((a, b) => b._creationTime - a._creationTime)
+      .slice(0, limit)
+      .map(toPublicPaper);
   },
 });
 
